@@ -1,0 +1,10 @@
+[package]
+name = "spotify-shuffler"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+config = "0.15.23"
+jiff = { version= "0.2.28", features = ["serde"] }
+toml = "1.1.2"
+serde = { version = "1.0.228", features = ["derive"] }
