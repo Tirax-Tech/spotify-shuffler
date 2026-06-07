@@ -1,6 +1,7 @@
 ﻿use axum::extract::Query;
 use axum::routing::get;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC};
+use base64::Engine;
+use percent_encoding::{NON_ALPHANUMERIC};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -24,6 +25,16 @@ const SCOPES: &str = concat!(
 struct Callback {
     code: String,
     state: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(unused)]
+struct TokenResponse {
+    access_token: String,
+    token_type: String,
+    expires_in: u64,
+    refresh_token: Option<String>,
+    scope: Option<String>,
 }
 
 fn get_spotify_auth(client_id: &str, state: &str) -> String {
@@ -87,6 +98,28 @@ pub async fn run(client_id: &str, client_secret: &str) {
     let callback = wait_callback(state).await;
 
     println!("Code is {}", callback.code);
+    println!("Exchanging authorization code for access token...");
 
-    println!("Running Spotify setup...");
+    let credentials = base64::prelude::BASE64_STANDARD.encode(format!("{client_id}:{client_secret}"));
+
+    let http = reqwest::Client::new();
+    let content = [
+        ("grant_type", "authorization_code"),
+        ("code", callback.code.as_str()),
+        ("redirect_uri", REDIRECT_URL),
+    ];
+    let response = http
+        .post(TOKEN_URL)
+        .header("Authorization", format!("Basic {credentials}"))
+        .form(&content)
+        .send()
+        .await
+        .unwrap();
+
+    let token = response.json::<TokenResponse>().await.unwrap();
+
+    println!();
+    println!("=== Setup Complete ===");
+    println!("Access Token: {}...", &token.access_token[..20]);
+    println!("Refresh Token: {}", token.refresh_token.unwrap_or("(none)".to_owned()));
 }
