@@ -1,4 +1,5 @@
 mod configuration;
+mod spotify_setup;
 
 fn main() {
     let environment = std::env::var("RUST_ENVIRONMENT").unwrap_or_else(|_| "production".to_string());
@@ -16,8 +17,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.iter().any(|arg| arg == "--setup") {
-        println!("Client ID: {}", config.spotify.client_id);
-        println!("Interval: {:?}", config.spotify.polling_interval);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(spotify_setup::run(&config.spotify.client_id, &config.spotify.client_secret));
         return;
     }
 
