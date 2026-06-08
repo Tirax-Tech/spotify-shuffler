@@ -205,6 +205,13 @@ struct PollContext {
     target: PollPlaylist,
 }
 
+impl PollContext {
+    fn swap(&mut self) {
+        self.last_logged_track_uri = None;
+        std::mem::swap(&mut self.source, &mut self.target);
+    }
+}
+
 async fn poll(config: &configuration::SpotifyConfig, ctx: &mut PollContext) -> anyhow::Result<()> {
     let cursor = PROCESSING_CURSORS.chars().cycle().nth(ctx.cursor_shape as usize).unwrap();
     ctx.cursor_shape = (ctx.cursor_shape + 1) % PROCESSING_CURSORS.len() as u8;
@@ -239,19 +246,25 @@ async fn poll(config: &configuration::SpotifyConfig, ctx: &mut PollContext) -> a
         return Ok(());
     }
 
-    if !ctx.target.tracks.contains(&track.id) {
-        let add_snapshot = add_track_to_playlist(&config.target_playlist_id.id, &track.uri, &ctx.http, &mut ctx.auth).await?;
-        println!("\tAdded track to '{}' with snapshot ID: {}", config.target_playlist_id.name, add_snapshot);
-        ctx.target.tracks.insert(track.id.clone());
-    }
+    // We cannot remove the last track from the source playlist. Just reverse.
+    if ctx.source.tracks.len() == 1 {
+        ctx.swap();
+        println!("!!!!!!!!!!!!!!!!!!!! REVERSED !!!!!!!!!!!!!!!!!!!!")
+    } else {
+        if !ctx.target.tracks.contains(&track.id) {
+            let add_snapshot = add_track_to_playlist(&config.target_playlist_id.id, &track.uri, &ctx.http, &mut ctx.auth).await?;
+            println!("\tAdded track to '{}' with snapshot ID: {}", config.target_playlist_id.name, add_snapshot);
+            ctx.target.tracks.insert(track.id.clone());
+        }
 
-    if ctx.source.tracks.contains(&track.id) {
-        let remove_snapshot = remove_track_from_playlist(&config.source_playlist_id.id, &track.uri, &ctx.http, &mut ctx.auth).await?;
-        println!(
-            "\tRemoved track from '{}' with snapshot ID: {}",
-            config.source_playlist_id.name, remove_snapshot
-        );
-        ctx.source.tracks.remove(&track.id);
+        if ctx.source.tracks.contains(&track.id) {
+            let remove_snapshot = remove_track_from_playlist(&config.source_playlist_id.id, &track.uri, &ctx.http, &mut ctx.auth).await?;
+            println!(
+                "\tRemoved track from '{}' with snapshot ID: {}",
+                config.source_playlist_id.name, remove_snapshot
+            );
+            ctx.source.tracks.remove(&track.id);
+        }
     }
 
     Ok(())
