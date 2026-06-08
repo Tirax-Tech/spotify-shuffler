@@ -1,5 +1,6 @@
 ﻿use std::time::{Duration, Instant};
 use base64::Engine;
+use jiff::Zoned;
 use serde::Deserialize;
 use crate::configuration::SpotifyConfig;
 
@@ -73,7 +74,7 @@ impl Authenticator {
     }
 
     async fn refresh_token(&self) -> Result<TokenResponse, anyhow::Error> {
-        println!("Refreshing token for Spotify API");
+        println!("{}: Refreshing token for Spotify API", Zoned::now());
 
         let credentials = base64::prelude::BASE64_STANDARD.encode(format!("{}:{}", self.client_id, self.client_secret));
         let content = [
