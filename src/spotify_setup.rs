@@ -27,16 +27,6 @@ struct Callback {
     state: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[allow(unused)]
-struct TokenResponse {
-    access_token: String,
-    token_type: String,
-    expires_in: u64,
-    refresh_token: Option<String>,
-    scope: Option<String>,
-}
-
 fn get_spotify_auth(client_id: &str, state: &str) -> String {
     let mut auth_url = String::with_capacity(1024);
     auth_url.push_str(AUTHORIZE_URL);
@@ -116,7 +106,7 @@ pub async fn run(client_id: &str, client_secret: &str) {
         .await
         .unwrap();
 
-    let token = response.json::<TokenResponse>().await.unwrap();
+    let token = response.json::<crate::oauth::TokenResponse>().await.unwrap();
 
     println!();
     println!("=== Setup Complete ===");

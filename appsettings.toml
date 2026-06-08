@@ -2,6 +2,13 @@
 client_id = "(FROM SPOTIFY DEVELOPERS CONSOLE)"
 client_secret = "(FROM SPOTIFY DEVELOPERS CONSOLE)"
 # refresh_token = "(RUN WITH --setup)"
-source_playlist_id="(FROM SPOTIFY PLAYLIST URL)"
-target_playlist_id="(FROM SPOTIFY PLAYLIST URL)"
 polling_interval="10s"
+
+[spotify.source_playlist_id]
+id="(FROM SPOTIFY PLAYLIST URL)"
+name="Playlist A"
+
+[spotify.target_playlist_id]
+id="(FROM SPOTIFY PLAYLIST URL)"
+name="Playlist A"
+
