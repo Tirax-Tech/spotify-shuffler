@@ -1,4 +1,5 @@
-﻿use crate::configuration;
+﻿use std::io::Write;
+use crate::configuration;
 use crate::oauth::Authenticator;
 use anyhow::{Context, ensure};
 use const_format::concatcp;
@@ -126,14 +127,22 @@ async fn remove_track_from_playlist(playlist_id: &str, track_uri: &str, http: &r
     Ok(result.snapshot_id)
 }
 
+static PROCESSING_CURSORS: &str = r#"-\|/"#;
 struct PollContext {
     source_playlist_uri: String,
     last_logged_track_uri: Option<String>,
     auth: Authenticator,
-    http: reqwest::Client
+    http: reqwest::Client,
+
+    cursor_shape: u8
 }
 
 async fn poll(config: &configuration::SpotifyConfig, ctx: &mut PollContext) -> anyhow::Result<()> {
+    let cursor = PROCESSING_CURSORS.chars().cycle().nth(ctx.cursor_shape as usize).unwrap();
+    ctx.cursor_shape = (ctx.cursor_shape + 1) % PROCESSING_CURSORS.len() as u8;
+    print!("{cursor}\x08");
+    std::io::stdout().flush()?;
+
     let playing = get_currently_playing(&ctx.http, &mut ctx.auth).await?;
 
     let Some(playing) = playing.filter(|p| p.is_playing && p.currently_playing_type.as_deref() == Some("track") && p.item.is_some()) else {
@@ -188,6 +197,8 @@ pub async fn run(config: configuration::Config) {
         last_logged_track_uri: None,
         auth: Authenticator::for_spotify(http.clone(), &config.spotify).unwrap(),
         http,
+
+        cursor_shape: 0
     };
 
     loop {
