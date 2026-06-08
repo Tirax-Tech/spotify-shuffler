@@ -1,10 +1,11 @@
-﻿use std::io::Write;
-use crate::configuration;
+﻿use crate::configuration;
 use crate::oauth::Authenticator;
 use anyhow::{Context, ensure};
 use const_format::concatcp;
 use jiff::Zoned;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::io::Write;
 use std::time::Duration;
 
 const BASE_URL: &str = "https://api.spotify.com/v1";
@@ -90,7 +91,8 @@ async fn add_track_to_playlist(playlist_id: &str, track_uri: &str, http: &reqwes
     let http = http.clone();
     let token = auth.get_access_token().await?;
 
-    let response = http.post(format!("{BASE_URL}/playlists/{playlist_id}/tracks"))
+    let response = http
+        .post(format!("{BASE_URL}/playlists/{playlist_id}/tracks"))
         .header("Authorization", format!("Bearer {token}"))
         .json(&serde_json::json!({
             "uris": [track_uri]
@@ -113,7 +115,8 @@ async fn remove_track_from_playlist(playlist_id: &str, track_uri: &str, http: &r
         uri: &'a str,
     }
 
-    let response = http.delete(format!("{BASE_URL}/playlists/{playlist_id}/tracks"))
+    let response = http
+        .delete(format!("{BASE_URL}/playlists/{playlist_id}/tracks"))
         .header("Authorization", format!("Bearer {token}"))
         .json(&serde_json::json!({
             "tracks": [TrackUri { uri: track_uri }]
@@ -127,14 +130,79 @@ async fn remove_track_from_playlist(playlist_id: &str, track_uri: &str, http: &r
     Ok(result.snapshot_id)
 }
 
+// -------------------- CHECK TRACK --------------------
+#[derive(Deserialize)]
+struct PlaylistShortTrackObject {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[allow(unused)]
+struct PlaylistTrackItem {
+    track: Option<PlaylistShortTrackObject>,
+    added_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[allow(unused)]
+struct PlaylistTracksResponse {
+    items: Option<Vec<PlaylistTrackItem>>,
+    next: Option<String>,
+    total: u32,
+}
+
+#[allow(unused)]
+struct Playlist {
+    id: String,
+    track_ids: Vec<String>,
+}
+
+async fn get_tracks_in_playlist(playlist_id: &str, http: &reqwest::Client, auth: &mut Authenticator) -> anyhow::Result<Playlist> {
+    let http = http.clone();
+
+    let token = auth.get_access_token().await?;
+    let auth_value = format!("Bearer {token}");
+    let mut url = format!("{BASE_URL}/playlists/{playlist_id}/tracks?fields=items(track(id)),next,total&limit=100");
+
+    let mut track_ids = Vec::new();
+    while !url.is_empty() {
+        let response = http.get(&url).header("Authorization", &auth_value).send().await.context("HTTP get tracks")?;
+        if !response.status().is_success() {
+            panic!("Failed to fetch playlist tracks: {}", response.status())
+        }
+        let page = response.json::<PlaylistTracksResponse>().await.context("Parse playlist tracks response")?;
+        track_ids.extend(page.items.unwrap_or_default().into_iter().filter_map(|item| item.track.map(|track| track.id)));
+        url = page.next.unwrap_or_default();
+    }
+    Ok(Playlist {
+        id: playlist_id.to_string(),
+        track_ids,
+    })
+}
+
+// -------------------- POLLING --------------------
 static PROCESSING_CURSORS: &str = r#"-\|/"#;
+
+struct PollPlaylist {
+    uri: String,
+    tracks: HashSet<String>,
+}
+
+impl PollPlaylist {
+    fn make_uri(id: &String) -> String {
+        format!("spotify:playlist:{id}")
+    }
+}
+
 struct PollContext {
-    source_playlist_uri: String,
     last_logged_track_uri: Option<String>,
     auth: Authenticator,
     http: reqwest::Client,
 
-    cursor_shape: u8
+    cursor_shape: u8,
+
+    source: PollPlaylist,
+    target: PollPlaylist,
 }
 
 async fn poll(config: &configuration::SpotifyConfig, ctx: &mut PollContext) -> anyhow::Result<()> {
@@ -151,7 +219,7 @@ async fn poll(config: &configuration::SpotifyConfig, ctx: &mut PollContext) -> a
         return Ok(());
     };
 
-    let track = &playing.item.unwrap();
+    let track = playing.item.unwrap();
 
     if ctx.last_logged_track_uri.as_deref() == Some(&track.uri) {
         // same song
@@ -164,20 +232,29 @@ async fn poll(config: &configuration::SpotifyConfig, ctx: &mut PollContext) -> a
     if playing
         .context
         .as_ref()
-        .map(|c| c.r#type.as_deref() != Some("playlist") || c.uri.as_deref() != Some(&ctx.source_playlist_uri))
+        .map(|c| c.r#type.as_deref() != Some("playlist") || c.uri.as_deref() != Some(&ctx.source.uri))
         .unwrap_or(false)
     {
         // not in the source playlist
         return Ok(());
     }
 
-    let add_snapshot = add_track_to_playlist(&config.target_playlist_id.id, &track.uri, &ctx.http, &mut ctx.auth).await?;
-    println!("\tAdded track to '{}' with snapshot ID: {}", config.target_playlist_id.name, add_snapshot);
+    if !ctx.target.tracks.contains(&track.id) {
+        let add_snapshot = add_track_to_playlist(&config.target_playlist_id.id, &track.uri, &ctx.http, &mut ctx.auth).await?;
+        println!("\tAdded track to '{}' with snapshot ID: {}", config.target_playlist_id.name, add_snapshot);
+        ctx.target.tracks.insert(track.id.clone());
+    }
 
-    let remove_snapshot = remove_track_from_playlist(&config.source_playlist_id.id, &track.uri, &ctx.http, &mut ctx.auth).await?;
-    println!("\tRemoved track from '{}' with snapshot ID: {}", config.source_playlist_id.name, remove_snapshot);
+    if ctx.source.tracks.contains(&track.id) {
+        let remove_snapshot = remove_track_from_playlist(&config.source_playlist_id.id, &track.uri, &ctx.http, &mut ctx.auth).await?;
+        println!(
+            "\tRemoved track from '{}' with snapshot ID: {}",
+            config.source_playlist_id.name, remove_snapshot
+        );
+        ctx.source.tracks.remove(&track.id);
+    }
 
-    return Ok(());
+    Ok(())
 }
 
 pub async fn run(config: configuration::Config) {
@@ -192,14 +269,40 @@ pub async fn run(config: configuration::Config) {
     let period = Duration::try_from(config.spotify.polling_interval).unwrap();
     let mut timer = tokio::time::interval(period);
     let http = reqwest::Client::new();
-    let mut ctx = PollContext {
-        source_playlist_uri: format!("spotify:playlist:{}", &config.spotify.source_playlist_id.id),
-        last_logged_track_uri: None,
-        auth: Authenticator::for_spotify(http.clone(), &config.spotify).unwrap(),
-        http,
+    let mut auth = Authenticator::for_spotify(http.clone(), &config.spotify).unwrap();
 
-        cursor_shape: 0
+    println!("\tReading playlist tracks...");
+
+    let source_tracks = get_tracks_in_playlist(&config.spotify.source_playlist_id.id, &http, &mut auth)
+        .await
+        .unwrap()
+        .track_ids
+        .into_iter()
+        .collect();
+    let target_tracks = get_tracks_in_playlist(&config.spotify.target_playlist_id.id, &http, &mut auth)
+        .await
+        .unwrap()
+        .track_ids
+        .into_iter()
+        .collect();
+
+    let mut ctx = PollContext {
+        last_logged_track_uri: None,
+        auth,
+        http,
+        cursor_shape: 0,
+        source: PollPlaylist {
+            uri: PollPlaylist::make_uri(&config.spotify.source_playlist_id.id),
+            tracks: source_tracks,
+        },
+        target: PollPlaylist {
+            uri: PollPlaylist::make_uri(&config.spotify.target_playlist_id.id),
+            tracks: target_tracks,
+        },
     };
+
+    println!("\tSource '{}' has {} tracks", config.spotify.source_playlist_id.name, ctx.source.tracks.len());
+    println!("\tTarget '{}' has {} tracks", config.spotify.target_playlist_id.name, ctx.target.tracks.len());
 
     loop {
         timer.tick().await;
