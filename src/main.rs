@@ -1,9 +1,10 @@
 mod configuration;
-mod spotify_setup;
-mod playlist_worker;
 mod oauth;
+mod playlist_worker;
+mod spotify_setup;
+mod token_store;
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     let environment = std::env::var("RUST_ENVIRONMENT").unwrap_or_else(|_| "production".to_string());
     println!("Environment: {}", environment);
 
@@ -16,15 +17,23 @@ fn main() {
         .unwrap();
     let config: configuration::Config = config_source.try_deserialize().unwrap();
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-
     let rt = tokio::runtime::Runtime::new().unwrap();
-    if args.iter().any(|arg| arg == "--setup") {
-        rt.block_on(spotify_setup::run(&config.spotify.client_id, &config.spotify.client_secret));
-    }
-    else {
-        rt.block_on(playlist_worker::run(config));
-    }
+
+    // The refresh token lives only in token.toml. If it's missing, run the
+    // one-time browser authorization, persist it, then continue into the poll loop.
+    let refresh_token = match token_store::load() {
+        Some(token) => token,
+        None => {
+            println!("No token.toml found — starting authorization...");
+            let token = rt.block_on(spotify_setup::run(&config.spotify.client_id, &config.spotify.client_secret))?;
+            token_store::save(&token)?;
+            println!("Saved refresh token to token.toml");
+            token
+        }
+    };
+
+    rt.block_on(playlist_worker::run(config, refresh_token));
 
     println!("Done.");
+    Ok(())
 }

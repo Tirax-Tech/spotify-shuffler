@@ -27,8 +27,8 @@ playlist, and they migrate into the target playlist as you go.
    http://127.0.0.1:8888/callback
    ```
 
-   This is used only during the one-time `--setup` step below. The app requests
-   these scopes: `user-read-currently-playing`, `user-read-playback-state`,
+   This is used during the browser authorization on first run (see Running
+   below). The app requests these scopes: `user-read-currently-playing`, `user-read-playback-state`,
    `playlist-read-private`, `playlist-read-collaborative`,
    `playlist-modify-public`, `playlist-modify-private`.
 
@@ -42,7 +42,6 @@ available when you run the binary directly from `target/`.
 [spotify]
 client_id = "(FROM SPOTIFY DEVELOPERS CONSOLE)"
 client_secret = "(FROM SPOTIFY DEVELOPERS CONSOLE)"
-# refresh_token = "(RUN WITH --setup)"
 polling_interval = "10s"
 
 [spotify.source_playlist_id]
@@ -57,7 +56,6 @@ name = "Playlist B"
 | Key | Description |
 | --- | --- |
 | `client_id` / `client_secret` | From your Spotify app in the Developer Dashboard. |
-| `refresh_token` | Obtained via the `--setup` step. Leave commented out until you have it. |
 | `polling_interval` | How often to check the currently-playing track. A duration span such as `"10s"`, `"500ms"`, or `"1m"`. |
 | `source_playlist_id.id` | The source playlist ID (see below). Tracks are removed from here. |
 | `target_playlist_id.id` | The target playlist ID. Tracks are added here. |
@@ -92,31 +90,23 @@ your real secrets out of source control.
 cargo build
 ```
 
-### 2. One-time setup — get a refresh token
+### 2. Run
 
 Fill in `client_id` and `client_secret` first, then run:
-
-```sh
-cargo run -- --setup
-```
-
-This opens your browser to authorize the app, captures the redirect on
-`127.0.0.1:8888`, exchanges the code, and prints an **access token** and a
-**refresh token**. Copy the refresh token into `appsettings.toml`:
-
-```toml
-refresh_token = "AQ...your-refresh-token..."
-```
-
-### 3. Run the mover
 
 ```sh
 cargo run
 ```
 
-It logs the source/target playlists and polling interval, then runs
-continuously, printing each track as it plays and reporting when a track is
-moved. Stop it with `Ctrl+C`.
+On the **first run** (no `token.toml` yet) the app opens your browser to
+authorize, captures the redirect on `127.0.0.1:8888`, exchanges the code, and
+writes the refresh token to `token.toml` — then continues straight into the
+mover. There is no separate setup step or flag.
+
+On later runs it reads `token.toml` and goes straight to work. It logs the
+source/target playlists and polling interval, then runs continuously, printing
+each track as it plays and reporting when a track is moved. Stop it with
+`Ctrl+C`.
 
 For a long-running deployment, build in release mode and run the binary directly
 (the config is copied alongside it):
@@ -128,8 +118,9 @@ cargo build --release
 
 ## How it works
 
-- Tokens are refreshed automatically before they expire; rotated refresh tokens
-  are picked up in-memory for the lifetime of the process.
+- Access tokens are refreshed automatically before they expire. The refresh
+  token lives in `token.toml`; if Spotify rotates it, the new value is written
+  back there.
 - A track is only moved when it is *currently playing* **and** the playback
   context is the configured source playlist — playing the same song from
   elsewhere (an album, another playlist, search) won't move it.
@@ -137,10 +128,14 @@ cargo build --release
 
 ## Notes & caveats
 
-- The refresh token is a long-lived secret. Prefer keeping it in a git-ignored
-  `appsettings.<environment>.toml` rather than committing it.
+- The refresh token is a long-lived secret stored in `token.toml`, which is
+  git-ignored. Don't commit it.
+- **Refresh tokens expire ~6 months after you first authorize** (Spotify
+  [policy](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration),
+  enforced for existing apps from **2026-07-20**). The lifetime is measured from
+  the original authorization and is **not** extended by refreshing. When it
+  expires, Spotify returns `invalid_grant`; the app then deletes `token.toml`,
+  prints a message, and exits with code `2`. Run it again to sign in and get a
+  fresh token.
 - Spotify's currently-playing endpoint reflects whichever device is active;
   make sure playback is happening on an account-linked device.
-- A rotated refresh token printed/used at runtime is held in memory only — it is
-  **not** written back to `appsettings.toml`. If Spotify rotates your refresh
-  token, re-run `--setup` to capture a fresh one if the stored one stops working.

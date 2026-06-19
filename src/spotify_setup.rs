@@ -1,7 +1,7 @@
-﻿use axum::extract::Query;
+use axum::extract::Query;
 use axum::routing::get;
 use base64::Engine;
-use percent_encoding::{NON_ALPHANUMERIC};
+use percent_encoding::NON_ALPHANUMERIC;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -72,7 +72,7 @@ async fn wait_callback(state: String) -> Callback {
     result_rx.recv().await.unwrap()
 }
 
-pub async fn run(client_id: &str, client_secret: &str) {
+pub async fn run(client_id: &str, client_secret: &str) -> anyhow::Result<String> {
     println!("=== Spotify Playlist Mover — Initial Setup ===\r\n");
 
     let state = Uuid::new_v4().simple().to_string();
@@ -82,12 +82,11 @@ pub async fn run(client_id: &str, client_secret: &str) {
     println!("If the browser doesn't open, visit:\n{auth_url}");
     println!();
 
-    webbrowser::open(&auth_url).unwrap();
+    webbrowser::open(&auth_url)?;
 
     println!("Waiting for Spotify redirect... (Ctrl+C to cancel)");
     let callback = wait_callback(state).await;
 
-    println!("Code is {}", callback.code);
     println!("Exchanging authorization code for access token...");
 
     let credentials = base64::prelude::BASE64_STANDARD.encode(format!("{client_id}:{client_secret}"));
@@ -103,13 +102,17 @@ pub async fn run(client_id: &str, client_secret: &str) {
         .header("Authorization", format!("Basic {credentials}"))
         .form(&content)
         .send()
-        .await
-        .unwrap();
+        .await?;
 
-    let token = response.json::<crate::oauth::TokenResponse>().await.unwrap();
+    let token = response.json::<crate::oauth::TokenResponse>().await?;
+
+    let refresh_token = token
+        .refresh_token
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Spotify did not return a refresh token"))?;
 
     println!();
     println!("=== Setup Complete ===");
-    println!("Access Token: {}...", &token.access_token[..20]);
-    println!("Refresh Token: {}", token.refresh_token.unwrap_or("(none)".to_owned()));
+
+    Ok(refresh_token)
 }

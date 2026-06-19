@@ -1,7 +1,6 @@
 ﻿[spotify]
 client_id = "(FROM SPOTIFY DEVELOPERS CONSOLE)"
 client_secret = "(FROM SPOTIFY DEVELOPERS CONSOLE)"
-# refresh_token = "(RUN WITH --setup)"
 polling_interval="10s"
 
 [spotify.source_playlist_id]

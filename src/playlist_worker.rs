@@ -270,7 +270,17 @@ async fn poll(config: &configuration::SpotifyConfig, ctx: &mut PollContext) -> a
     Ok(())
 }
 
-pub async fn run(config: configuration::Config) {
+/// If the error is an expired refresh token, discard the stored token and exit
+/// so the next launch re-runs authorization. Returns normally for other errors.
+fn exit_if_token_expired(e: &anyhow::Error) {
+    if e.downcast_ref::<crate::oauth::RefreshTokenExpired>().is_some() {
+        println!("\n{}: Refresh token expired — restart the program to sign in again.", Zoned::now());
+        crate::token_store::clear();
+        std::process::exit(2);
+    }
+}
+
+pub async fn run(config: configuration::Config, refresh_token: String) {
     println!(
         "{}: Playlist mover started. Source: {}, Target: {}, Poll: {}",
         Zoned::now(),
@@ -282,22 +292,24 @@ pub async fn run(config: configuration::Config) {
     let period = Duration::try_from(config.spotify.polling_interval).unwrap();
     let mut timer = tokio::time::interval(period);
     let http = reqwest::Client::new();
-    let mut auth = Authenticator::for_spotify(http.clone(), &config.spotify).unwrap();
+    let mut auth = Authenticator::for_spotify(http.clone(), &config.spotify, refresh_token).unwrap();
 
     println!("\tReading playlist tracks...");
 
-    let source_tracks = get_tracks_in_playlist(&config.spotify.source_playlist_id.id, &http, &mut auth)
-        .await
-        .unwrap()
-        .track_ids
-        .into_iter()
-        .collect();
-    let target_tracks = get_tracks_in_playlist(&config.spotify.target_playlist_id.id, &http, &mut auth)
-        .await
-        .unwrap()
-        .track_ids
-        .into_iter()
-        .collect();
+    let source_tracks = match get_tracks_in_playlist(&config.spotify.source_playlist_id.id, &http, &mut auth).await {
+        Ok(playlist) => playlist.track_ids.into_iter().collect(),
+        Err(e) => {
+            exit_if_token_expired(&e);
+            panic!("Failed to read source playlist '{}': {e}", config.spotify.source_playlist_id.name);
+        }
+    };
+    let target_tracks = match get_tracks_in_playlist(&config.spotify.target_playlist_id.id, &http, &mut auth).await {
+        Ok(playlist) => playlist.track_ids.into_iter().collect(),
+        Err(e) => {
+            exit_if_token_expired(&e);
+            panic!("Failed to read target playlist '{}': {e}", config.spotify.target_playlist_id.name);
+        }
+    };
 
     let mut ctx = PollContext {
         last_logged_track_uri: None,
@@ -321,6 +333,7 @@ pub async fn run(config: configuration::Config) {
         timer.tick().await;
 
         if let Err(e) = poll(&config.spotify, &mut ctx).await {
+            exit_if_token_expired(&e);
             println!("failed: {e}");
         }
     }
