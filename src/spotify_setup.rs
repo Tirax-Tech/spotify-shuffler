@@ -13,6 +13,19 @@ const HOST_AND_PORT: &str = "127.0.0.1:8888";
 const REDIRECT_URL: &str = "http://127.0.0.1:8888/callback";
 const AUTH_TIMEOUT_SECS: u64 = 10 * 60;
 
+// Shown in the browser after the redirect. `window.close()` is best-effort:
+// browsers only let scripts close windows they opened, so it's usually ignored —
+// the visible message is the reliable fallback.
+const CALLBACK_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Authorization complete</title></head>
+<body style="font-family: system-ui, sans-serif; text-align: center; padding-top: 3rem;">
+  <h2>Authorization complete</h2>
+  <p>You can close this tab and return to the app.</p>
+  <script>window.close();</script>
+</body>
+</html>"#;
+
 const SCOPES: &str = concat!(
     "user-read-currently-playing%20",
     "user-read-playback-state%20",
@@ -57,7 +70,7 @@ async fn wait_callback(state: String) -> Callback {
 
             result_tx.send(cb).await.unwrap();
             tx.send(()).await.unwrap();
-            "done"
+            axum::response::Html(CALLBACK_HTML)
         }),
     );
 
