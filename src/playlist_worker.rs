@@ -1,4 +1,4 @@
-﻿use crate::configuration;
+use crate::configuration;
 use crate::oauth::Authenticator;
 use anyhow::{Context, ensure};
 use const_format::concatcp;
@@ -270,13 +270,50 @@ async fn poll(config: &configuration::SpotifyConfig, ctx: &mut PollContext) -> a
     Ok(())
 }
 
-/// If the error is an expired refresh token, discard the stored token and exit
-/// so the next launch re-runs authorization. Returns normally for other errors.
-fn exit_if_token_expired(e: &anyhow::Error) {
-    if e.downcast_ref::<crate::oauth::RefreshTokenExpired>().is_some() {
-        println!("\n{}: Refresh token expired — restart the program to sign in again.", Zoned::now());
-        crate::token_store::clear();
-        std::process::exit(2);
+/// On an expired refresh token, discard it and re-run authorization in-process.
+/// Returns `true` if re-auth succeeded (caller should retry/continue), `false`
+/// for non-expiry errors (caller handles). Exits the process if re-auth fails
+/// or times out.
+async fn recover_or_continue(e: &anyhow::Error, config: &configuration::SpotifyConfig, auth: &mut Authenticator) -> bool {
+    if e.downcast_ref::<crate::oauth::RefreshTokenExpired>().is_none() {
+        return false;
+    }
+    println!("\n{}: Refresh token expired — re-authorizing...", Zoned::now());
+    crate::token_store::clear();
+    match crate::spotify_setup::run(&config.client_id, &config.client_secret).await {
+        Ok(new_token) => {
+            if let Err(save_err) = crate::token_store::save(&new_token) {
+                println!("Warning: failed to persist new refresh token: {save_err}");
+            }
+            auth.set_refresh_token(new_token);
+            println!("{}: Re-authorized — resuming.", Zoned::now());
+            true
+        }
+        Err(err) => {
+            println!("{}: Re-authorization failed: {err}. Exiting.", Zoned::now());
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Read a playlist's track ids, recovering if the token expired mid-startup.
+async fn read_playlist_tracks(
+    name: &str,
+    id: &str,
+    http: &reqwest::Client,
+    auth: &mut Authenticator,
+    config: &configuration::SpotifyConfig,
+) -> HashSet<String> {
+    loop {
+        match get_tracks_in_playlist(id, http, auth).await {
+            Ok(playlist) => return playlist.track_ids.into_iter().collect(),
+            Err(e) => {
+                if recover_or_continue(&e, config, auth).await {
+                    continue;
+                }
+                panic!("Failed to read playlist '{name}': {e}");
+            }
+        }
     }
 }
 
@@ -296,20 +333,10 @@ pub async fn run(config: configuration::Config, refresh_token: String) {
 
     println!("\tReading playlist tracks...");
 
-    let source_tracks = match get_tracks_in_playlist(&config.spotify.source_playlist_id.id, &http, &mut auth).await {
-        Ok(playlist) => playlist.track_ids.into_iter().collect(),
-        Err(e) => {
-            exit_if_token_expired(&e);
-            panic!("Failed to read source playlist '{}': {e}", config.spotify.source_playlist_id.name);
-        }
-    };
-    let target_tracks = match get_tracks_in_playlist(&config.spotify.target_playlist_id.id, &http, &mut auth).await {
-        Ok(playlist) => playlist.track_ids.into_iter().collect(),
-        Err(e) => {
-            exit_if_token_expired(&e);
-            panic!("Failed to read target playlist '{}': {e}", config.spotify.target_playlist_id.name);
-        }
-    };
+    let source = &config.spotify.source_playlist_id;
+    let target = &config.spotify.target_playlist_id;
+    let source_tracks = read_playlist_tracks(&source.name, &source.id, &http, &mut auth, &config.spotify).await;
+    let target_tracks = read_playlist_tracks(&target.name, &target.id, &http, &mut auth, &config.spotify).await;
 
     let mut ctx = PollContext {
         last_logged_track_uri: None,
@@ -333,8 +360,9 @@ pub async fn run(config: configuration::Config, refresh_token: String) {
         timer.tick().await;
 
         if let Err(e) = poll(&config.spotify, &mut ctx).await {
-            exit_if_token_expired(&e);
-            println!("failed: {e}");
+            if !recover_or_continue(&e, &config.spotify, &mut ctx.auth).await {
+                println!("failed: {e}");
+            }
         }
     }
 }

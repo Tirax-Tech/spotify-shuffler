@@ -11,6 +11,7 @@ const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const HOST_AND_PORT: &str = "127.0.0.1:8888";
 const REDIRECT_URL: &str = "http://127.0.0.1:8888/callback";
+const AUTH_TIMEOUT_SECS: u64 = 10 * 60;
 
 const SCOPES: &str = concat!(
     "user-read-currently-playing%20",
@@ -84,8 +85,16 @@ pub async fn run(client_id: &str, client_secret: &str) -> anyhow::Result<String>
 
     webbrowser::open(&auth_url)?;
 
-    println!("Waiting for Spotify redirect... (Ctrl+C to cancel)");
-    let callback = wait_callback(state).await;
+    println!("Waiting for Spotify redirect... (up to 10 minutes; Ctrl+C to cancel)");
+    let callback = match tokio::time::timeout(std::time::Duration::from_secs(AUTH_TIMEOUT_SECS), wait_callback(state)).await {
+        Ok(callback) => callback,
+        Err(_) => {
+            return Err(anyhow::anyhow!(
+                "timed out waiting for Spotify authorization (>{} minutes)",
+                AUTH_TIMEOUT_SECS / 60
+            ));
+        }
+    };
 
     println!("Exchanging authorization code for access token...");
 

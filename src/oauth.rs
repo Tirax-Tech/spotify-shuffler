@@ -65,6 +65,14 @@ impl Authenticator {
         })
     }
 
+    /// Replace the refresh token (e.g. after re-authorization) and invalidate the
+    /// cached access token so the next call fetches a fresh one.
+    pub fn set_refresh_token(&mut self, refresh_token: String) {
+        self.refresh_token = refresh_token;
+        self.access_token = None;
+        self.expires_at = Instant::now();
+    }
+
     const EXPIRATION_BUFFER: u64 = 5 * 60; // seconds
 
     pub async fn get_access_token(&mut self) -> Result<String, anyhow::Error> {

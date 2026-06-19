@@ -134,8 +134,9 @@ cargo build --release
   [policy](https://developer.spotify.com/blog/2026-06-18-refresh-token-expiration),
   enforced for existing apps from **2026-07-20**). The lifetime is measured from
   the original authorization and is **not** extended by refreshing. When it
-  expires, Spotify returns `invalid_grant`; the app then deletes `token.toml`,
-  prints a message, and exits with code `2`. Run it again to sign in and get a
-  fresh token.
+  expires, Spotify returns `invalid_grant`; the app then discards `token.toml`
+  and re-opens the browser to sign in again. If you're already signed into
+  Spotify it resumes within seconds; it only exits (code `2`) if the re-auth
+  gets no response within ~10 minutes.
 - Spotify's currently-playing endpoint reflects whichever device is active;
   make sure playback is happening on an account-linked device.
